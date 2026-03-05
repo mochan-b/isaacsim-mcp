@@ -11,6 +11,16 @@ It uses the `Isaac Sim VS Code Edition` extension's code executor API to send co
 
 ## Installation
 
+If you're creating a virtual environment, create and activate it first, then install:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install isaacsim-mcp
+```
+
+If you already have a Python environment you want to use, simply install the package:
+
 ```bash
 pip install isaacsim-mcp
 ```
@@ -20,6 +30,8 @@ Or for an editable local install:
 ```bash
 git clone https://github.com/mochan-b/isaacsim-mcp
 cd isaacsim-mcp
+python -m venv .venv
+source .venv/bin/activate
 pip install -e .
 ```
 
@@ -31,11 +43,11 @@ In Isaac Sim, enable the `isaacsim.code_editor.vscode` extension.
 
 For example, assuming your virtual environment is located at `.venv`, in Codex:
 ```bash
-codex mcp add isaacsim-mcp -- .venv/bin/isaac-mcp-server
+codex mcp add isaacsim-mcp -- $(pwd)/.venv/bin/isaac-mcp-server
 ```
 and Claude
 ```bash
-claude mcp add isaacsim-mcp -- .venv/bin/isaac-m
+claude mcp add isaacsim-mcp -- $(pwd)/.venv/bin/isaac-mcp-server
 ```
 
 ## Tools exposed to MCP Client
