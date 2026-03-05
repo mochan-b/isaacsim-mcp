@@ -3,11 +3,12 @@
 import pathlib
 import socket
 import sys
+import time
 
 # Ensure sibling scripts are importable when run as __main__
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP, Image
 from isaac_send import send_code
 from isaac_console import latest_log, read_log_entries, LOG_BASE_DIR
 
@@ -147,6 +148,81 @@ def get_isaac_console_errors_warnings(
     if not lines:
         return header + "(none)"
     return header + "\n".join(lines)
+
+
+@mcp.tool()
+def capture_isaac_viewport(
+    camera_position: list[float] | None = None,
+    camera_target: list[float] | None = None,
+    host: str = "127.0.0.1",
+    port: int = 8226,
+    timeout: float = 30.0,
+) -> Image:
+    """Capture the Isaac Sim viewport and return it as an image.
+
+    Optionally reposition the viewport camera before capturing:
+      camera_position: [x, y, z] world position of the camera
+      camera_target:   [x, y, z] point the camera looks at
+    If either is omitted, the current viewport camera pose is used.
+    """
+    output_path = "/tmp/isaac_mcp_capture.png"
+
+    # Build optional camera repositioning block
+    if camera_position is not None and camera_target is not None:
+        cx, cy, cz = camera_position
+        tx, ty, tz = camera_target
+        camera_block = (
+            f"    from omni.isaac.core.utils.viewports import set_camera_view\n"
+            f"    set_camera_view(\n"
+            f"        eye=np.array([{cx}, {cy}, {cz}]),\n"
+            f"        target=np.array([{tx}, {ty}, {tz}]),\n"
+            f"        camera_prim_path='/OmniverseKit_Persp',\n"
+            f"    )\n"
+        )
+    else:
+        camera_block = ""
+
+    code = (
+        "import asyncio, os, numpy as np\n"
+        f"_OUTPUT_PATH = {output_path!r}\n"
+        "\n"
+        "async def _capture():\n"
+        f"{camera_block}"
+        "    from omni.kit.viewport.utility import capture_viewport_to_file, get_active_viewport\n"
+        "    if os.path.exists(_OUTPUT_PATH):\n"
+        "        os.remove(_OUTPUT_PATH)\n"
+        "    vp = get_active_viewport()\n"
+        "    cap = capture_viewport_to_file(vp, _OUTPUT_PATH)\n"
+        "    await cap.wait_for_result(completion_frames=10)\n"
+        "    print(f'CAPTURE_DONE:{_OUTPUT_PATH}')\n"
+        "\n"
+        "asyncio.ensure_future(_capture())\n"
+        "print('CAPTURE_INITIATED')\n"
+    )
+
+    # Connectivity check
+    status = check_isaac_connection(host=host, port=port)
+    if "NOT reachable" in status:
+        raise RuntimeError(status)
+
+    try:
+        send_code(host, port, code, timeout=10.0)
+    except (OSError, RuntimeError) as exc:
+        raise RuntimeError(f"Failed to send capture code: {exc}") from exc
+
+    # Poll for the output file
+    output_file = pathlib.Path(output_path)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if output_file.exists() and output_file.stat().st_size > 0:
+            png_bytes = output_file.read_bytes()
+            return Image(data=png_bytes, format="png")
+        time.sleep(0.5)
+
+    raise RuntimeError(
+        f"Viewport capture timed out after {timeout}s — "
+        f"{output_path} was not written in time."
+    )
 
 
 def main() -> None:
