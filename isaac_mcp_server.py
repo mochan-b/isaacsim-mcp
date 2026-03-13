@@ -2,6 +2,7 @@
 """MCP server exposing Isaac Sim tools to Claude."""
 import pathlib
 import socket
+import subprocess
 import sys
 import time
 
@@ -21,6 +22,10 @@ _last_run_log_offset: int = 0
 # Log directory queried from Isaac Sim via carb.settings after first execution.
 # None until populated; falls back to glob-based detection when unset.
 _cached_log_dir: pathlib.Path | None = None
+
+# Path of the most recent image captured by capture_isaac_viewport or
+# capture_isaac_window. Used as the default target for request_user_annotation.
+_last_captured_image_path: str | None = None
 
 
 def _try_cache_log_dir(host: str, port: int) -> None:
@@ -215,6 +220,8 @@ def capture_isaac_viewport(
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if output_file.exists() and output_file.stat().st_size > 0:
+            global _last_captured_image_path
+            _last_captured_image_path = output_path
             png_bytes = output_file.read_bytes()
             return Image(data=png_bytes, format="png")
         time.sleep(0.5)
@@ -223,6 +230,75 @@ def capture_isaac_viewport(
         f"Viewport capture timed out after {timeout}s — "
         f"{output_path} was not written in time."
     )
+
+
+@mcp.tool()
+def capture_isaac_window(
+    window_pattern: str = "Isaac Sim",
+    output_path: str = "/tmp/isaac_mcp_window_capture.png",
+) -> Image:
+    """Capture the full Isaac Sim OS window (not just the 3D viewport).
+
+    Useful to see menus, panels, timeline, property editors and the full UI.
+    Requires xdotool and scrot to be installed on the system.
+
+    window_pattern: window title substring to match (default: 'Isaac Sim')
+    output_path:    where to save the PNG
+    """
+    global _last_captured_image_path
+    from isaac_capture import capture_isaac_window as _capture
+
+    _capture(output_path, window_pattern)
+    _last_captured_image_path = output_path
+    png_bytes = pathlib.Path(output_path).read_bytes()
+    return Image(data=png_bytes, format="png")
+
+
+@mcp.tool()
+def request_user_annotation(
+    prompt: str,
+    image_path: str | None = None,
+) -> Image:
+    """Open an annotation window so the user can draw on the last captured image.
+
+    Returns the annotated image after the user clicks Done.
+    Raises an error if the user closes the window without annotating.
+
+    prompt:     question or instruction shown above the image
+                (e.g. "Please circle the object you want me to move")
+    image_path: path to the image to annotate; defaults to the last image
+                captured by capture_isaac_viewport or capture_isaac_window
+    """
+    src = image_path or _last_captured_image_path
+    if src is None:
+        raise RuntimeError(
+            "No image available to annotate. "
+            "Call capture_isaac_viewport() or capture_isaac_window() first, "
+            "or provide image_path explicitly."
+        )
+    if not pathlib.Path(src).exists():
+        raise RuntimeError(f"Image file not found: {src}")
+
+    dest = "/tmp/isaac_mcp_annotated.png"
+    script = str(pathlib.Path(__file__).parent / "isaac_annotate.py")
+
+    proc = subprocess.run(
+        [sys.executable, script, "--image", src, "--prompt", prompt, "--output", dest],
+        check=False,
+    )
+
+    if proc.returncode != 0:
+        raise RuntimeError(
+            "Annotation cancelled — the user closed the window without clicking Done."
+        )
+
+    annotated = pathlib.Path(dest)
+    if not annotated.exists() or annotated.stat().st_size == 0:
+        raise RuntimeError(
+            f"Annotation output not found at {dest} after the tool exited."
+        )
+
+    return Image(data=annotated.read_bytes(), format="png")
 
 
 def main() -> None:
